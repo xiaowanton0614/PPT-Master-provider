@@ -1,0 +1,455 @@
+{
+  "source": {
+    "pptx": "D:\\c盘移植过来\\paper-ppt-agent-master2\\paper-ppt-agent-master\\workspaces\\template_uploads\\b2453cc22b4e\\本科国家奖学金答辩gai.pptx",
+    "name": "本科国家奖学金答辩gai.pptx"
+  },
+  "slideSize": {
+    "width_emu": 12192000,
+    "height_emu": 6858000,
+    "width_px": 1280,
+    "height_px": 720
+  },
+  "theme": {
+    "colors": {
+      "dk1": "#000000",
+      "lt1": "#FFFFFF",
+      "dk2": "#44546A",
+      "lt2": "#E7E6E6",
+      "accent1": "#4472C4",
+      "accent2": "#ED7D31",
+      "accent3": "#A5A5A5",
+      "accent4": "#FFC000",
+      "accent5": "#5B9BD5",
+      "accent6": "#70AD47",
+      "hlink": "#0563C1",
+      "folHlink": "#954F72"
+    },
+    "fonts": {
+      "majorLatin": "等线 Light",
+      "minorLatin": "等线"
+    }
+  },
+  "assets": {
+    "exportDir": "assets",
+    "commonAssets": [
+      "image1.jpeg",
+      "image2.jpeg",
+      "image20.png",
+      "image24.png",
+      "image25.jpeg",
+      "image26.png",
+      "image27.png",
+      "image28.png",
+      "image4.png",
+      "image5.jpeg",
+      "image6.jpeg"
+    ],
+    "allAssets": [
+      "image1.jpeg",
+      "image10.jpeg",
+      "image11.jpeg",
+      "image12.png",
+      "image13.svg",
+      "image14.jpeg",
+      "image15.jpeg",
+      "image16.jpeg",
+      "image17.jpeg",
+      "image18.png",
+      "image19.svg",
+      "image2.jpeg",
+      "image20.png",
+      "image21.svg",
+      "image22.jpeg",
+      "image23.png",
+      "image24.png",
+      "image25.jpeg",
+      "image26.png",
+      "image27.png",
+      "image28.png",
+      "image29.jpeg",
+      "image3.jpeg",
+      "image30.jpeg",
+      "image31.jpeg",
+      "image32.png",
+      "image33.png",
+      "image34.png",
+      "image35.jpeg",
+      "image36.jpeg",
+      "image37.png",
+      "image38.svg",
+      "image39.jpeg",
+      "image4.png",
+      "image40.png",
+      "image41.jpeg",
+      "image42.png",
+      "image43.svg",
+      "image44.png",
+      "image45.jpeg",
+      "image46.png",
+      "image47.jpeg",
+      "image48.png",
+      "image49.png",
+      "image5.jpeg",
+      "image50.png",
+      "image51.png",
+      "image52.svg",
+      "image6.jpeg",
+      "image7.png",
+      "image8.svg",
+      "image9.jpeg"
+    ]
+  },
+  "pageTypeCandidates": {
+    "content_candidate": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "ending_candidate": [
+      12
+    ]
+  },
+  "slides": [
+    {
+      "index": 1,
+      "name": "slide1.xml",
+      "slidePath": "ppt/slides/slide1.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout1.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image2.jpeg",
+        "image3.jpeg",
+        "image4.png"
+      ],
+      "textSamples": [
+        "国家奖学金答辩",
+        "姓名：洪泉",
+        "生",
+        "专业：",
+        "2022",
+        "级"
+      ],
+      "textCount": 6,
+      "shapeCount": 16,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 2,
+      "name": "slide2.xml",
+      "slidePath": "ppt/slides/slide2.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout1.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image2.jpeg",
+        "image5.jpeg",
+        "image4.png"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "个人介绍",
+        "0",
+        "1",
+        "0",
+        "1"
+      ],
+      "textCount": 6,
+      "shapeCount": 23,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 3,
+      "name": "slide3.xml",
+      "slidePath": "ppt/slides/slide3.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image7.png",
+        "image4.png",
+        "image9.jpeg",
+        "image10.jpeg",
+        "image11.jpeg"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "个人介绍",
+        "专业：",
+        "电气工程及其自动化",
+        "政治面貌：",
+        "中共"
+      ],
+      "textCount": 6,
+      "shapeCount": 19,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 4,
+      "name": "slide4.xml",
+      "slidePath": "ppt/slides/slide4.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image12.png",
+        "image14.jpeg",
+        "image15.jpeg",
+        "image16.jpeg",
+        "image17.jpeg",
+        "image4.png"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "基础",
+        "厚实",
+        "课程名称                                分数",
+        "体育",
+        "100"
+      ],
+      "textCount": 6,
+      "shapeCount": 22,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 5,
+      "name": "slide5.xml",
+      "slidePath": "ppt/slides/slide5.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout13.xml",
+      "masterPath": "ppt/slideMasters/slideMaster2.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image18.png",
+        "image20.png",
+        "image22.jpeg",
+        "image23.png",
+        "image24.png",
+        "image25.jpeg",
+        "image26.png",
+        "image4.png"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "专业",
+        "扎实",
+        "2023",
+        "年",
+        "9"
+      ],
+      "textCount": 6,
+      "shapeCount": 49,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 6,
+      "name": "slide6.xml",
+      "slidePath": "ppt/slides/slide6.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image26.png",
+        "image4.png"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "一种基于",
+        "Yolov4",
+        "网络的危险行为防护方法及",
+        "系统",
+        "在大雾天气下，人物会被气体"
+      ],
+      "textCount": 6,
+      "shapeCount": 24,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 7,
+      "name": "slide7.xml",
+      "slidePath": "ppt/slides/slide7.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout13.xml",
+      "masterPath": "ppt/slideMasters/slideMaster2.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image20.png",
+        "image27.png",
+        "image24.png",
+        "image28.png",
+        "image25.jpeg",
+        "image4.png"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "专业扎实",
+        "授权发明专利（学生一作）",
+        "授权发明专利（学生二作）",
+        "受理发明专利（第一",
+        "作者）"
+      ],
+      "textCount": 6,
+      "shapeCount": 19,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 8,
+      "name": "slide8.xml",
+      "slidePath": "ppt/slides/slide8.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout13.xml",
+      "masterPath": "ppt/slideMasters/slideMaster2.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image27.png",
+        "image24.png",
+        "image28.png",
+        "image25.jpeg",
+        "image29.jpeg",
+        "image30.jpeg",
+        "image31.jpeg",
+        "image32.png",
+        "image33.png",
+        "image5.jpeg",
+        "image34.png",
+        "image35.jpeg",
+        "image36.jpeg"
+      ],
+      "textSamples": [
+        "涵盖学科竞赛，科研成果，社会实践领域奖项累计20余项"
+      ],
+      "textCount": 1,
+      "shapeCount": 18,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 9,
+      "name": "slide9.xml",
+      "slidePath": "ppt/slides/slide9.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image37.png",
+        "image39.jpeg",
+        "image40.png",
+        "image4.png",
+        "image41.jpeg"
+      ],
+      "textSamples": [
+        "日新其德  止于至善",
+        "品格",
+        "充实",
+        "2022-2023",
+        "学年",
+        "获得学校志愿公益奖"
+      ],
+      "textCount": 6,
+      "shapeCount": 24,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 10,
+      "name": "slide10.xml",
+      "slidePath": "ppt/slides/slide10.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image42.png",
+        "image44.png",
+        "image45.jpeg",
+        "image46.png",
+        "image47.jpeg",
+        "image48.png",
+        "image49.png",
+        "image4.png"
+      ],
+      "textSamples": [
+        "体格",
+        "壮实"
+      ],
+      "textCount": 2,
+      "shapeCount": 20,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 11,
+      "name": "slide11.xml",
+      "slidePath": "ppt/slides/slide11.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image50.png",
+        "image6.jpeg",
+        "image51.png",
+        "image4.png"
+      ],
+      "textSamples": [
+        "多元发展 归于现实",
+        "学术雏鹰",
+        "科学素养、",
+        "创新思维",
+        "算法",
+        "部署等技术开发能力"
+      ],
+      "textCount": 6,
+      "shapeCount": 25,
+      "pageType": "content_candidate"
+    },
+    {
+      "index": 12,
+      "name": "slide12.xml",
+      "slidePath": "ppt/slides/slide12.xml",
+      "layoutPath": "ppt/slideLayouts/slideLayout2.xml",
+      "masterPath": "ppt/slideMasters/slideMaster1.xml",
+      "backgroundAsset": "image1.jpeg",
+      "backgroundSource": "slide",
+      "imageAssets": [
+        "image1.jpeg",
+        "image6.jpeg",
+        "image4.png"
+      ],
+      "textSamples": [
+        "谢谢聆听"
+      ],
+      "textCount": 1,
+      "shapeCount": 13,
+      "pageType": "ending_candidate"
+    }
+  ]
+}

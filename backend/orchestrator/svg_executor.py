@@ -1,0 +1,718 @@
+"""SVG Executor agent: generates SVG page code from design spec.
+
+The executor runs a page-by-page generation loop. Each page is checked by
+the static :mod:`backend.generator.svg_critic` before being accepted. If
+the critic finds violations, a targeted repair prompt is fed back to the
+LLM (bounded retries, with slightly lower temperature on each retry) so
+that regeneration is *informed* rather than blind.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+
+from PIL import Image
+
+from backend.config import settings
+from backend.generator.svg_critic import CriticConfig, CriticReport, Violation, check_svg
+from backend.generator.visual_critic import VisualCriticConfig, visual_check
+from backend.llm import LLMMessage, LLMProvider, LLMResponse
+from backend.orchestrator.manuscript import split_manuscript_pages
+from backend.orchestrator.provider_guidance import (
+    deepseek_executor_guidance,
+    is_deepseek_provider,
+)
+from backend.usage.tracker import reset_usage_context, set_usage_context
+
+# `[[FIG:fig_007_p9_page]]` style tokens emitted by the research agent.
+FIG_TOKEN_RE = re.compile(r"\[\[FIG:([A-Za-z0-9_\-]+)\]\]")
+IMAGE_HREF_RE = re.compile(r"<image\b[^>]*\bhref=[\"']([^\"']+)[\"']", re.IGNORECASE)
+FIGURE_LABEL_RE = re.compile(
+    r"\b(fig(?:ure)?|table)\s*\.?\s*(\d+)\b|([图表])\s*(\d+)",
+    re.IGNORECASE,
+)
+
+PROMPT_PATH = Path(__file__).parent / "prompts" / "executor.md"
+
+# How many repair attempts we're willing to spend per page. 1 = initial only.
+MAX_REPAIR_ATTEMPTS = 2
+
+# Max prior page exchanges kept in the conversation (sliding window).
+# Each page generates 1 user + 1 assistant exchange (plus up to 2 repair rounds).
+# Keeping 2 pages of context balances style consistency vs. token cost.
+MAX_PRIOR_PAGES_IN_CONTEXT = 2
+
+# Initial response plus bounded same-page retries when no SVG can be extracted.
+MAX_SVG_EXTRACTION_ATTEMPTS = 3
+
+CriticCallback = Callable[[int, int, CriticReport, str | None, str | None], Awaitable[None]]
+SvgUpdateCallback = Callable[[int, str], Awaitable[None]]
+
+
+def _resolve_fig_tokens(
+    page_content: str,
+    figure_inventory: list[dict] | None,
+) -> tuple[str, list[dict], list[str]]:
+    """Replace `[[FIG:id]]` tokens with explicit real-figure references."""
+    if not figure_inventory:
+        return page_content, [], []
+
+    by_id: dict[str, dict] = {}
+    for fig in figure_inventory:
+        path = str(fig.get("path") or "")
+        if path:
+            by_id[Path(path).stem] = fig
+
+    used: list[dict] = []
+    seen: set[str] = set()
+    rejected: list[str] = []
+
+    def _replace(match: re.Match) -> str:
+        fig_id = match.group(1)
+        fig = by_id.get(fig_id)
+        if fig is None:
+            return f"[[MISSING_FIG:{fig_id}]]"
+        line = _line_containing(page_content, match.start())
+        mismatch = _figure_label_mismatch(line, str(fig.get("caption") or ""))
+        if mismatch:
+            rejected.append(f"{fig_id}: {mismatch}")
+            return f"[[REJECTED_FIG:{fig_id} — {mismatch}]]"
+        if fig_id not in seen:
+            seen.add(fig_id)
+            used.append(fig)
+        path = fig.get("path") or ""
+        cap = (fig.get("caption") or "").strip().replace("\n", " ")
+        if len(cap) > 160:
+            cap = cap[:157] + "..."
+        return f"[PAPER FIGURE — id={fig_id}, href=\"{path}\", caption: {cap}]"
+
+    return FIG_TOKEN_RE.sub(_replace, page_content), used, rejected
+
+
+def _figure_guidance_block(used: list[dict], rejected: list[str] | None = None) -> str:
+    """Constrain real paper-figure hrefs without limiting native SVG visuals."""
+    rejected = rejected or []
+    if not used:
+        lines = [
+            "## Paper Figure Guidance\n"
+            "- This slide does not contain an explicit paper-figure token. "
+            "Do not invent a paper-figure `<image href>` path. This restriction "
+            "applies only to extracted paper figures; native SVG diagrams, charts, "
+            "and visual treatments remain available."
+        ]
+        for item in rejected:
+            lines.append(
+                f"- Rejected paper figure token: {item}. Do not use its href; "
+                "summarize the idea with native SVG or omit the image."
+            )
+        return "\n".join(lines)
+
+    lines = ["## Paper Figure Guidance"]
+    for fig in used:
+        path = fig.get("path") or ""
+        cap = (fig.get("caption") or "").strip().replace("\n", " ")
+        if len(cap) > 160:
+            cap = cap[:157] + "..."
+
+        # 读取实际图片尺寸，帮助executor设置正确的width/height
+        dim_info = ""
+        try:
+            img_path = Path(path)
+            if img_path.exists():
+                with Image.open(img_path) as img:
+                    w, h = img.size
+                    ratio = w / h
+                    dim_info = f" actual dimensions: {w}x{h} (ratio {ratio:.2f});"
+        except Exception:
+            pass
+
+        lines.append(
+            f"- Allowed paper figure href: \"{path}\";{dim_info} caption: {cap}"
+        )
+    lines.append(
+        "Use only the listed hrefs for extracted paper figures. Never substitute "
+        "a different paper-figure href, reuse one from another slide, or invent "
+        "a paper-figure path. This does not restrict native SVG visuals."
+    )
+
+
+# -- Character budget & image layout helpers ----------------------------------
+
+# Content area defaults for PPT 16:9 (may be overridden by design_spec)
+_DEFAULT_CONTENT_AREA = {"x": 40, "y": 100, "width": 1200, "height": 520}
+
+
+def _estimate_capacity(width: int, height: int, font_size: int = 16) -> int:
+    """Estimate max characters that fit in a content area."""
+    line_height = int(font_size * 1.3)
+    max_lines = max(1, height // line_height)
+    # Average char width: blend of CJK (1.0) and Latin (0.55), assume 0.75
+    avg_char_w = font_size * 0.75
+    chars_per_line = max(1, int(width / avg_char_w))
+    return max_lines * chars_per_line
+
+
+def _char_budget_block(manuscript_page: str) -> str:
+    """Return a density warning if the page content seems too large."""
+    est_chars = len(manuscript_page.strip())
+    capacity = _estimate_capacity(
+        _DEFAULT_CONTENT_AREA["width"],
+        _DEFAULT_CONTENT_AREA["height"],
+    )
+    ratio = est_chars / capacity if capacity else 0
+    if ratio > 0.8:
+        return (
+            f"**Content density warning**: ~{est_chars} chars estimated, "
+            f"capacity ~{capacity}. Consider splitting across multiple slides "
+            "or condensing the text."
+        )
+    return (
+        f"**Content density**: ~{est_chars} chars / ~{capacity} capacity "
+        f"({ratio:.0%})."
+    )
+
+
+def _figure_layout_guidance(used_figures: list[dict]) -> str:
+    """For each paper figure, recommend layout based on its aspect ratio."""
+    if not used_figures:
+        return ""
+    ca_w = _DEFAULT_CONTENT_AREA["width"]
+    ca_h = _DEFAULT_CONTENT_AREA["height"]
+    lines = ["## Image Layout Recommendations"]
+    for fig in used_figures:
+        path = fig.get("path") or ""
+        try:
+            img_path = Path(path)
+            if img_path.exists():
+                with Image.open(img_path) as img:
+                    w, h = img.size
+                    r = w / h
+                    if r > 1.2:
+                        layout = "top-bottom"
+                        img_w, img_h = ca_w, int(ca_w / r)
+                        txt_area = f"{ca_w}x{ca_h - img_h - 20}"
+                    else:
+                        layout = "left-right"
+                        img_h, img_w = ca_h, int(ca_h * r)
+                        txt_area = f"{ca_w - img_w - 20}x{ca_h}"
+                    lines.append(
+                        f"- {Path(path).stem}: ratio={r:.2f}, "
+                        f"recommended={layout}, "
+                        f"image={img_w}x{img_h}, text_area={txt_area}"
+                    )
+                    continue
+        except Exception:
+            pass
+        lines.append(f"- {Path(path).stem}: unable to read dimensions")
+    return "\n".join(lines)
+    for item in rejected:
+        lines.append(
+            f"Rejected paper figure token: {item}. Do not use its href; summarize "
+            "the idea with native SVG or omit the image."
+        )
+    return "\n".join(lines)
+
+
+def _line_containing(text: str, offset: int) -> str:
+    start = text.rfind("\n", 0, offset) + 1
+    end = text.find("\n", offset)
+    if end == -1:
+        end = len(text)
+    return text[start:end]
+
+
+def _extract_figure_label(text: str) -> tuple[str, str] | None:
+    match = FIGURE_LABEL_RE.search(text)
+    if not match:
+        return None
+    if match.group(1):
+        kind_raw = match.group(1).lower()
+        kind = "table" if kind_raw == "table" else "figure"
+        return kind, match.group(2)
+    kind = "figure" if match.group(3) == "图" else "table"
+    return kind, match.group(4)
+
+
+def _figure_label_mismatch(reference_line: str, caption: str) -> str | None:
+    requested = _extract_figure_label(reference_line)
+    actual = _extract_figure_label(caption)
+    if not requested or not actual:
+        return None
+    if requested != actual:
+        req_kind, req_num = requested
+        actual_kind, actual_num = actual
+        return (
+            f"requested {req_kind} {req_num}, but inventory caption is "
+            f"{actual_kind} {actual_num}"
+        )
+    return None
+
+
+def _paper_figure_key_from_href(href: str) -> str | None:
+    if href.startswith("data:"):
+        return None
+    normalized = href.replace("\\", "/")
+    stem = Path(normalized).stem
+    if "/sources/images/" in normalized or stem.startswith("fig_"):
+        return stem
+    return None
+
+
+def _validate_paper_figure_refs(
+    svg_content: str,
+    *,
+    allowed_figures: list[dict],
+    used_paper_figures: dict[str, int],
+) -> CriticReport:
+    allowed_keys = {
+        Path(str(fig.get("path") or "")).stem
+        for fig in allowed_figures
+        if fig.get("path")
+    }
+    hrefs = IMAGE_HREF_RE.findall(svg_content)
+    paper_keys = [
+        key for href in hrefs if (key := _paper_figure_key_from_href(href)) is not None
+    ]
+    violations: list[Violation] = []
+
+    for key in sorted(set(paper_keys)):
+        if key not in allowed_keys:
+            violations.append(
+                Violation(
+                    rule="paper_figure_not_allowed",
+                    severity="error",
+                    detail=(
+                        f'Paper figure "{key}" is not allowed for this slide. '
+                        "Remove it or replace it with one of the current page's "
+                        "explicitly allowed paper-figure hrefs."
+                    ),
+                )
+            )
+        if paper_keys.count(key) > 1:
+            violations.append(
+                Violation(
+                    rule="paper_figure_duplicate_on_slide",
+                    severity="error",
+                    detail=(
+                        f'Paper figure "{key}" appears multiple times on this slide. '
+                        "Use it once at most, or replace repeated copies with native SVG."
+                    ),
+                )
+            )
+        previous_page = used_paper_figures.get(key)
+        if previous_page is not None:
+            violations.append(
+                Violation(
+                    rule="paper_figure_reused_from_previous_slide",
+                    severity="error",
+                    detail=(
+                        f'Paper figure "{key}" was already used on slide {previous_page}. '
+                        "Do not repeat extracted paper images across slides; redraw the "
+                        "idea with native SVG or choose a different explicitly allowed figure."
+                    ),
+                )
+            )
+
+    return CriticReport(passed=not violations, violations=violations)
+
+
+def _merge_reports(*reports: CriticReport) -> CriticReport:
+    violations: list[Violation] = []
+    canvas = None
+    for report in reports:
+        violations.extend(report.violations)
+        canvas = canvas or report.canvas
+    return CriticReport(
+        passed=all(report.passed for report in reports),
+        violations=violations,
+        canvas=canvas,
+    )
+
+
+async def generate_svg_pages(
+    design_spec: str,
+    manuscript: str,
+    project_dir: Path,
+    llm: LLMProvider,
+    model: str,
+    *,
+    style: str = "academic",
+    language: str = "en",
+    detail_level: str = "normal",
+    extra_instruction: str = "",
+    target_pages: set[int] | None = None,
+    critic_config: CriticConfig | None = None,
+    on_critic: CriticCallback | None = None,
+    on_svg_update: SvgUpdateCallback | None = None,
+    figure_inventory: list[dict] | None = None,
+    enable_visual_critic: bool = False,
+    visual_critic_config: VisualCriticConfig | None = None,
+    template_context: str | None = None,
+    template_skeletons: dict[str, str] | None = None,
+) -> AsyncIterator[tuple[int, str]]:
+    """Generate SVG code for each slide page sequentially."""
+    system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
+
+    standards_path = settings.references_dir / "shared-standards-essential.md"
+    if not standards_path.exists():
+        standards_path = settings.references_dir / "shared-standards.md"
+    standards = ""
+    if standards_path.exists():
+        standards = standards_path.read_text(encoding="utf-8")
+
+    pages = split_manuscript_pages(manuscript)
+    svg_output_dir = project_dir / "svg_output"
+    svg_output_dir.mkdir(parents=True, exist_ok=True)
+    repair_archive_dir = project_dir / "svg_archive" / "repair"
+    used_paper_figures: dict[str, int] = {}
+
+    extra_sections = []
+    if extra_instruction:
+        extra_sections.append(extra_instruction)
+    if is_deepseek_provider(llm, model):
+        extra_sections.append(deepseek_executor_guidance(detail_level))
+    if template_context:
+        extra_sections.append(template_context)
+    extra_block = "\n\n" + "\n\n".join(extra_sections) if extra_sections else ""
+    conversation: list[LLMMessage] = [
+        LLMMessage.system(system_prompt),
+        LLMMessage.user(
+            f"## Design Specification\n\n{design_spec}\n\n"
+            f"## SVG Technical Standards\n\n{standards}\n\n"
+            f"## Fixed Runtime Configuration\n\n"
+            f"- Selected style preset: {style}\n"
+            f"- Selected language: {language}\n"
+            f"- Selected detail level: {detail_level}\n"
+            f"- Do not replace the requested style with another preset.\n"
+            f"- All visible SVG text must follow the selected language unless a proper noun must stay in its original form.\n\n"
+            f"Total pages to generate: {len(pages)}\n\n"
+            f"You will generate SVG code for each page sequentially. "
+            f"I will provide the content for each page one at a time."
+            f"{extra_block}"
+        ),
+        LLMMessage.assistant(
+            "Understood. I have the design specification and technical constraints. "
+            "Please provide the content for page 1."
+        ),
+    ]
+
+    # Save full initial prompt for debugging
+    try:
+        debug_dir = project_dir / "debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        prompt_file = debug_dir / "executor_prompt.md"
+        parts = []
+        for msg in conversation:
+            parts.append(f"--- ROLE: {msg.role} ---\n\n{msg.content}")
+        prompt_file.write_text("\n\n".join(parts), encoding="utf-8")
+    except Exception:
+        pass
+
+    # Track how many page exchanges we've appended beyond the preamble
+    # (system + design-spec user + ack assistant = 3 preamble messages).
+    _preamble_len = len(conversation)
+
+    # Detect chapter page numbers from the design spec content outline
+    _chapter_pages = _detect_chapter_pages(design_spec, len(pages))
+
+    for i, page_content in enumerate(pages):
+        page_num = i + 1
+        if target_pages is not None and page_num not in target_pages:
+            continue
+
+        # Sliding window: trim old page exchanges, keeping only the most
+        # recent ones to avoid unbounded context growth.  Each page
+        # produces up to (1 + MAX_REPAIR_ATTEMPTS) * 2 messages
+        # (user prompt + assistant SVG per round).
+        _max_context_msgs = MAX_PRIOR_PAGES_IN_CONTEXT * (1 + MAX_REPAIR_ATTEMPTS) * 2
+        _beyond_preamble = len(conversation) - _preamble_len
+        if _beyond_preamble > _max_context_msgs:
+            _trim = _beyond_preamble - _max_context_msgs
+            conversation[:] = conversation[:_preamble_len] + conversation[_preamble_len + _trim:]
+
+        page_name = _make_page_name(page_num, page_content)
+        rewritten_content, used_figures, rejected_figures = _resolve_fig_tokens(
+            page_content,
+            figure_inventory,
+        )
+        figure_guidance = _figure_guidance_block(used_figures, rejected_figures)
+        char_budget = _char_budget_block(rewritten_content)
+        img_layout = _figure_layout_guidance(used_figures)
+
+        # Build skeleton injection block if template skeletons are available
+        skeleton_block = ""
+        if template_skeletons:
+            page_type = _classify_page_type(page_num, len(pages), _chapter_pages)
+            skeleton_svg = template_skeletons.get(page_type)
+            if skeleton_svg:
+                skeleton_block = (
+                    f"\n\n## Template Skeleton ({page_type} page)\n"
+                    f"Use this SVG as your starting point. Replace {{{{PLACEHOLDER}}}} tokens "
+                    f"with actual content below. Preserve ALL decorative elements, gradients, "
+                    f"and structural chrome. Do NOT rewrite from scratch.\n\n"
+                    f"```svg\n{skeleton_svg}\n```"
+                )
+
+        conversation.append(
+            LLMMessage.user(
+                f"## Page {page_num}/{len(pages)}: {page_name}\n\n"
+                f"{rewritten_content}\n\n"
+                f"## Runtime Reminders\n"
+                f"- Style preset: {style}\n"
+                f"- Language: {language}\n"
+                f"- Detail level: {detail_level}\n"
+                f"- Keep all visible text in the requested language.\n"
+                f"- {char_budget}\n\n"
+                f"{figure_guidance}\n\n"
+                f"{img_layout}\n\n"
+                f"Generate the complete SVG code for this page. "
+                f"Output ONLY the SVG code, wrapped in ```svg code block."
+                f"{skeleton_block}"
+            )
+        )
+
+        snapshot = set_usage_context(stage="generation", page=page_num, attempt=1)
+        try:
+            response: LLMResponse = await llm.chat(
+                conversation, model, temperature=0.3, max_tokens=16384
+            )
+        finally:
+            reset_usage_context(snapshot)
+
+        svg_content = _extract_svg(response.content)
+        for extraction_attempt in range(2, MAX_SVG_EXTRACTION_ATTEMPTS + 1):
+            if svg_content:
+                break
+            conversation.append(LLMMessage.assistant(response.content))
+            conversation.append(
+                LLMMessage.user(
+                    _build_svg_extraction_retry_prompt(
+                        page_num=page_num,
+                        total_pages=len(pages),
+                        page_name=page_name,
+                        page_content=page_content,
+                        attempt=extraction_attempt,
+                    )
+                )
+            )
+            snapshot = set_usage_context(
+                stage="generation", page=page_num, attempt=extraction_attempt
+            )
+            try:
+                response = await llm.chat(
+                    conversation, model, temperature=0.2, max_tokens=16384
+                )
+            finally:
+                reset_usage_context(snapshot)
+            svg_content = _extract_svg(response.content)
+
+        if svg_content:
+            conversation.append(LLMMessage.assistant(f"```svg\n{svg_content}\n```"))
+
+            best_svg = svg_content
+            visual_attempted = False
+            for attempt in range(2, MAX_REPAIR_ATTEMPTS + 2):
+                report = _merge_reports(
+                    check_svg(svg_content, critic_config),
+                    _validate_paper_figure_refs(
+                        svg_content,
+                        allowed_figures=used_figures,
+                        used_paper_figures=used_paper_figures,
+                    ),
+                )
+                # Archive pre-repair SVG on first violation detection
+                first_archive: str | None = None
+                if not report.passed:
+                    try:
+                        repair_archive_dir.mkdir(parents=True, exist_ok=True)
+                        archive_filename = f"p{page_num:02d}_attempt{attempt - 1}.svg"
+                        archive_path = repair_archive_dir / archive_filename
+                        archive_path.write_text(svg_content, encoding="utf-8")
+                        first_archive = f"svg_archive/repair/{archive_filename}"
+                    except OSError:
+                        pass
+
+                if on_critic is not None:
+                    await on_critic(page_num, attempt - 1, report, None, first_archive)
+
+                # When the static critic is satisfied, run a single visual
+                # critic pass (if enabled). Visual issues become the next
+                # repair prompt without consuming a static-repair attempt.
+                if report.passed:
+                    if enable_visual_critic and not visual_attempted:
+                        visual_attempted = True
+                        snapshot = set_usage_context(
+                            stage="visual_qa", page=page_num, attempt=attempt - 1
+                        )
+                        try:
+                            visual_outcome = await visual_check(
+                                svg_content,
+                                llm=llm,
+                                model=model,
+                                page_num=page_num,
+                                page_title=page_name,
+                                style=style,
+                                config=visual_critic_config,
+                            )
+                        finally:
+                            reset_usage_context(snapshot)
+                        if on_critic is not None:
+                            await on_critic(
+                                page_num, attempt - 1, visual_outcome.report, None, None
+                            )
+                        if (
+                            visual_outcome.rendered
+                            and not visual_outcome.report.passed
+                        ):
+                            report = visual_outcome.report
+                            # fall through to the repair prompt below
+                        else:
+                            best_svg = svg_content
+                            break
+                    else:
+                        best_svg = svg_content
+                        break
+
+                # Archive pre-repair SVG for before/after comparison
+                archive_rel: str | None = None
+                try:
+                    repair_archive_dir.mkdir(parents=True, exist_ok=True)
+                    archive_filename = f"p{page_num:02d}_attempt{attempt}.svg"
+                    archive_path = repair_archive_dir / archive_filename
+                    archive_path.write_text(svg_content, encoding="utf-8")
+                    archive_rel = f"svg_archive/repair/{archive_filename}"
+                except OSError:
+                    pass
+
+                repair_prompt_text = (
+                    report.to_prompt_block()
+                    + "\n\nReturn the complete corrected SVG only, "
+                    "wrapped in a ```svg code block."
+                )
+                if on_critic is not None:
+                    await on_critic(page_num, attempt, report, repair_prompt_text, archive_rel)
+                conversation.append(LLMMessage.user(repair_prompt_text))
+                repair_temp = max(0.1, 0.3 - 0.1 * (attempt - 1))
+                snapshot = set_usage_context(
+                    stage="repair", page=page_num, attempt=attempt
+                )
+                try:
+                    response = await llm.chat(
+                        conversation, model, temperature=repair_temp, max_tokens=16384
+                    )
+                finally:
+                    reset_usage_context(snapshot)
+
+                repaired = _extract_svg(response.content)
+                if repaired:
+                    svg_content = repaired
+                    best_svg = repaired
+                    conversation.append(
+                        LLMMessage.assistant(f"```svg\n{repaired}\n```")
+                    )
+                    if on_svg_update is not None:
+                        await on_svg_update(page_num, repaired)
+                else:
+                    conversation.append(LLMMessage.assistant(response.content))
+                    break
+
+            svg_path = svg_output_dir / f"{page_num:02d}_{page_name}.svg"
+            svg_path.write_text(best_svg, encoding="utf-8")
+            for href in IMAGE_HREF_RE.findall(best_svg):
+                key = _paper_figure_key_from_href(href)
+                if key is not None:
+                    used_paper_figures.setdefault(key, page_num)
+            yield page_num, best_svg
+        else:
+            conversation.append(LLMMessage.assistant(response.content))
+            raise RuntimeError(
+                f"Failed to generate parseable SVG for page {page_num}/{len(pages)} "
+                f"({page_name}) after {MAX_SVG_EXTRACTION_ATTEMPTS} attempts"
+            )
+
+
+def _detect_chapter_pages(design_spec: str, total_pages: int) -> set[int]:
+    """Detect chapter/section-divider page numbers from the design spec.
+
+    Looks for patterns like "Page 2:" or "Slide 3:" in the content outline
+    section that indicate section dividers.
+    """
+    chapter_pages: set[int] = set()
+    # Look for content outline section with page assignments
+    # Patterns like "- Page 2: ..." or "## Slide 3: ..."
+    for m in re.finditer(
+        r"(?:page|slide)\s+(\d+)\s*[:\-]",
+        design_spec,
+        re.IGNORECASE,
+    ):
+        pnum = int(m.group(1))
+        if 2 <= pnum < total_pages:  # Exclude cover (1) and ending (last)
+            chapter_pages.add(pnum)
+    return chapter_pages
+
+
+def _classify_page_type(
+    page_num: int, total_pages: int, chapter_pages: set[int]
+) -> str:
+    """Classify a page as cover/chapter/content/ending/toc."""
+    if page_num == 1:
+        return "cover"
+    if page_num == total_pages:
+        return "ending"
+    if page_num in chapter_pages:
+        return "chapter"
+    return "content"
+
+
+def _make_page_name(num: int, content: str) -> str:
+    """Generate a clean filename from page content."""
+    match = re.match(r"^##?\s+(.+)$", content, re.MULTILINE)
+    if match:
+        name = match.group(1).strip()
+        name = re.sub(r"[^\w\s-]", "", name)
+        name = re.sub(r"\s+", "_", name)
+        return name[:40].lower()
+    return f"page_{num}"
+
+
+def _extract_svg(text: str) -> str | None:
+    """Extract SVG content from LLM response."""
+    match = re.search(r"```(?:svg|xml)?\s*\n(.*?)\n```", text, re.DOTALL)
+    if match:
+        svg = match.group(1).strip()
+        if svg.startswith("<svg"):
+            return svg
+
+    match = re.search(r"(<svg[^>]*>.*?</svg>)", text, re.DOTALL)
+    if match:
+        return match.group(1).strip()
+
+    return None
+
+
+def _build_svg_extraction_retry_prompt(
+    *,
+    page_num: int,
+    total_pages: int,
+    page_name: str,
+    page_content: str,
+    attempt: int,
+) -> str:
+    """Build structured feedback when the model output is not parseable SVG."""
+    return (
+        "## Generation Validation Report\n\n"
+        f"The previous response for page {page_num}/{total_pages} ({page_name}) "
+        "did not contain a parseable complete SVG document.\n\n"
+        "## Failure\n"
+        "- No complete `<svg ...>...</svg>` block could be extracted.\n"
+        "- The current page has not been generated yet.\n\n"
+        "## Regeneration Instructions\n"
+        f"- Regenerate page {page_num}/{total_pages} only; do not move to another page.\n"
+        "- Preserve the page content below; do not invent a different slide.\n"
+        "- Return one complete SVG document, wrapped in a ```svg code block.\n"
+        "- The SVG must start with `<svg` and end with `</svg>`.\n\n"
+        f"## Page Content To Render\n\n{page_content}\n\n"
+        f"## Retry Attempt\n\n{attempt}"
+    )
